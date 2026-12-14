@@ -1,3 +1,5 @@
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 
 namespace CampusFind;
@@ -62,24 +64,56 @@ public class Item
 
 public static class ItemRepository
 {
-    static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CampusFind", "items.json");
+    static readonly string FirebaseUrl = "https://campusfinddekstop-default-rtdb.asia-southeast1.firebasedatabase.app/items.json";
+    static readonly HttpClient client = new();
 
     public static List<Item> Load()
     {
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<List<Item>>(File.ReadAllText(FilePath)) ?? new();
+            var json = client.GetStringAsync(FirebaseUrl).GetAwaiter().GetResult();
+
+            if (string.IsNullOrWhiteSpace(json) || json == "null")
+                return new List<Item>();
+
+            List<Item> list;
+            if (json.TrimStart().StartsWith("["))
+            {
+                var rawList = JsonSerializer.Deserialize<List<Item?>>(json) ?? new();
+                list = rawList.Where(x => x != null).Cast<Item>().ToList();
+            }
+            else
+            {
+                var dict = JsonSerializer.Deserialize<Dictionary<string, Item>>(json) ?? new();
+                list = dict.Values.ToList();
+            }
+
+            // Urutkan persis seperti query SQL sebelumnya: terbaru di atas
+            return list.OrderByDescending(i => i.Tanggal).ThenByDescending(i => i.Id).ToList();
         }
-        catch { /* file rusak -> mulai kosong */ }
-        return new List<Item>();
+        catch (Exception ex)
+        {
+            MessageBox.Show("Gagal memuat data dari Firebase (periksa koneksi internet):\n" + ex.Message,
+                "Firebase Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return new List<Item>();
+        }
     }
 
     public static void Save(List<Item> items)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true }));
+        try
+        {
+            var json = JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true });
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var response = client.PutAsync(FirebaseUrl, content).GetAwaiter().GetResult();
+            response.EnsureSuccessStatusCode();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Gagal menyimpan data ke Firebase:\n" + ex.Message,
+                "Firebase Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     public static int NextId(List<Item> items) => items.Count == 0 ? 1 : items.Max(i => i.Id) + 1;
